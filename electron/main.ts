@@ -57,17 +57,40 @@ function getVenvPython(venvDir: string): string {
     : path.join(venvDir, 'bin', 'python');
 }
 
-async function testPythonHasDemucs(pythonBin: string): Promise<{ ok: boolean; hasGpu: boolean; gpuName?: string }> {
+async function testPythonHasDemucs(
+  pythonBin: string
+): Promise<{ ok: boolean; hasGpu: boolean; gpuName?: string; cudaIncompatible?: boolean }> {
   try {
-    const code =
-      "import json, torch, demucs, soundfile; " +
-      "cuda = torch.cuda.is_available(); " +
-      "mps = hasattr(torch.backends, 'mps') and torch.backends.mps.is_available(); " +
-      "name = torch.cuda.get_device_name(0) if cuda else ('Apple Silicon MPS' if mps else 'CPU'); " +
-      "print(json.dumps({'gpu': bool(cuda or mps), 'name': name}))";
-    const { stdout } = await execFileAsync(pythonBin, ['-c', code], { timeout: 20000 });
+    const code = [
+      'import json, torch, demucs, soundfile',
+      'cuda = False',
+      'cuda_incompat = False',
+      'mps = False',
+      "name = 'CPU'",
+      'if torch.cuda.is_available():',
+      '    gname = torch.cuda.get_device_name(0)',
+      '    try:',
+      "        t = torch.zeros(1, device='cuda')",
+      '        _ = (t + 1).item()',
+      '        torch.cuda.synchronize()',
+      '        cuda = True',
+      '        name = gname',
+      '    except Exception:',
+      '        cuda_incompat = True',
+      "        name = f'{gname} (CUDA 업그레이드 필요)'",
+      "elif hasattr(torch.backends, 'mps') and torch.backends.mps.is_available():",
+      '    mps = True',
+      "    name = 'Apple Silicon MPS'",
+      "print(json.dumps({'gpu': bool(cuda or mps), 'name': name, 'cudaIncompatible': cuda_incompat}))"
+    ].join('\n');
+    const { stdout } = await execFileAsync(pythonBin, ['-c', code], { timeout: 25000 });
     const parsed = JSON.parse(stdout.trim().split('\n').pop() || '{}');
-    return { ok: true, hasGpu: Boolean(parsed.gpu), gpuName: parsed.name };
+    return {
+      ok: true,
+      hasGpu: Boolean(parsed.gpu),
+      gpuName: parsed.name,
+      cudaIncompatible: Boolean(parsed.cudaIncompatible)
+    };
   } catch {
     return { ok: false, hasGpu: false };
   }
@@ -107,6 +130,7 @@ async function resolveReadyPython(): Promise<{
   systemPython: string | null;
   hasGpu: boolean;
   gpuName?: string;
+  cudaIncompatible?: boolean;
 }> {
   const candidates: string[] = [];
 
@@ -119,11 +143,38 @@ async function resolveReadyPython(): Promise<{
   const sysPy = await findSystemPython();
   if (sysPy) candidates.push(sysPy);
 
+  let fallback: {
+    pythonPath: string;
+    hasGpu: boolean;
+    gpuName?: string;
+    cudaIncompatible?: boolean;
+  } | null = null;
+
   for (const py of candidates) {
     const res = await testPythonHasDemucs(py);
     if (res.ok) {
-      return { pythonPath: py, systemPython: sysPy, hasGpu: res.hasGpu, gpuName: res.gpuName };
+      if (!res.cudaIncompatible) {
+        return {
+          pythonPath: py,
+          systemPython: sysPy,
+          hasGpu: res.hasGpu,
+          gpuName: res.gpuName,
+          cudaIncompatible: false
+        };
+      }
+      if (!fallback) {
+        fallback = {
+          pythonPath: py,
+          hasGpu: res.hasGpu,
+          gpuName: res.gpuName,
+          cudaIncompatible: true
+        };
+      }
     }
+  }
+
+  if (fallback) {
+    return { ...fallback, systemPython: sysPy };
   }
 
   return { pythonPath: null, systemPython: sysPy, hasGpu: false };
@@ -137,16 +188,22 @@ function getIconPath(): string {
   return path.join(__dirname, '..', 'build', iconName);
 }
 
-async function detectNvidiaGpu(): Promise<string | null> {
+async function detectNvidiaGpu(): Promise<{ name: string; computeCap: number | null } | null> {
   if (process.platform === 'darwin') return null;
   try {
     const { stdout } = await execFileAsync(
       'nvidia-smi',
-      ['--query-gpu=name', '--format=csv,noheader'],
+      ['--query-gpu=name,compute_cap', '--format=csv,noheader'],
       { timeout: 5000 }
     );
-    const name = stdout.trim().split('\n')[0]?.trim();
-    return name || null;
+    const firstLine = stdout.trim().split('\n')[0]?.trim();
+    if (!firstLine) return null;
+    const [rawName, rawCap] = firstLine.split(',').map((s) => s.trim());
+    const parsedCap = rawCap ? parseFloat(rawCap) : NaN;
+    return {
+      name: rawName || firstLine,
+      computeCap: Number.isFinite(parsedCap) ? parsedCap : null
+    };
   } catch {
     return null;
   }
@@ -271,7 +328,8 @@ ipcMain.handle('check-environment', async () => {
     venvDir: getManagedVenvDir(),
     ffmpegPath: FFMPEG_BIN,
     hasGpu: res.hasGpu,
-    gpuName: res.gpuName
+    gpuName: res.gpuName,
+    cudaIncompatible: Boolean(res.cudaIncompatible)
   };
 });
 
@@ -313,14 +371,14 @@ ipcMain.handle('setup-environment', async () => {
 
     const nvidiaGpu = await detectNvidiaGpu();
     if (nvidiaGpu) {
-      sendLog(`NVIDIA GPU 감지됨 (${nvidiaGpu}) → CUDA 12.4 GPU 가속 PyTorch를 설치합니다...`);
-      await runPip([
-        'install',
-        'torch',
-        'torchaudio',
-        '--index-url',
-        'https://download.pytorch.org/whl/cu124'
-      ]);
+      const useLegacyCu124 = nvidiaGpu.computeCap !== null && nvidiaGpu.computeCap < 7.0;
+      const cudaTag = useLegacyCu124 ? 'cu124' : 'cu128';
+      const cudaLabel = useLegacyCu124 ? 'CUDA 12.4' : 'CUDA 12.8';
+      const indexUrl = `https://download.pytorch.org/whl/${cudaTag}`;
+      const capText = nvidiaGpu.computeCap !== null ? `, sm_${Math.round(nvidiaGpu.computeCap * 10)}` : '';
+      sendLog(`NVIDIA GPU 감지됨 (${nvidiaGpu.name}${capText}) → ${cudaLabel} GPU 가속 PyTorch를 설치합니다...`);
+      await runPip(['uninstall', '-y', 'torch', 'torchaudio']).catch(() => {});
+      await runPip(['install', 'torch', 'torchaudio', '--index-url', indexUrl]);
       sendLog('Demucs 및 오디오 라이브러리 설치 중...');
       await runPip(['install', 'demucs>=4.0.1', 'soundfile>=0.12.1', 'numpy>=1.24.0']);
     } else {

@@ -887,13 +887,32 @@ def write_midi_file(
             f.write(chunk)
 
 
+def is_cuda_usable() -> bool:
+    """Verify CUDA can execute kernels on this GPU (catches RTX 50-series sm_120 mismatch)."""
+    if not torch.cuda.is_available():
+        return False
+    try:
+        x = torch.zeros(1, device="cuda")
+        _ = (x + 1).item()
+        torch.cuda.synchronize()
+        return True
+    except Exception:
+        return False
+
+
 def convert_stem(audio_path: str, stem_id: str, device: str = "auto") -> Tuple[dict, float]:
     cfg = STEM_CONFIG.get(stem_id, STEM_CONFIG["other"])
     wav, sr = load_mono_audio(audio_path, target_sr=22050)
     if device == "auto":
-        if torch.cuda.is_available():
+        if is_cuda_usable():
             wav = wav.to("cuda")
         elif hasattr(torch.backends, "mps") and torch.backends.mps.is_available():
+            wav = wav.to("mps")
+    elif device == "cuda":
+        if is_cuda_usable():
+            wav = wav.to("cuda")
+    elif device == "mps":
+        if hasattr(torch.backends, "mps") and torch.backends.mps.is_available():
             wav = wav.to("mps")
 
     if cfg["mode"] == "drums":

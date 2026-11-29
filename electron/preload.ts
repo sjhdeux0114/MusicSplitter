@@ -18,6 +18,7 @@ export interface EnvStatus {
   ffmpegPath: string;
   hasGpu: boolean;
   gpuName?: string;
+  cudaIncompatible?: boolean;
 }
 
 export interface AudioInfo {

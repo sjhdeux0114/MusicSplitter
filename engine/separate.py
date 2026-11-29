@@ -27,11 +27,43 @@ def emit(event: dict) -> None:
     print(json.dumps(event, ensure_ascii=False), flush=True)
 
 
+def is_cuda_usable() -> tuple[bool, str]:
+    """Verify CUDA can actually execute kernels on this GPU (catches RTX 50-series sm_120 mismatch)."""
+    if not torch.cuda.is_available():
+        return False, "CUDA not available"
+    try:
+        x = torch.zeros(1, device="cuda")
+        _ = (x + 1).item()
+        torch.cuda.synchronize()
+        return True, ""
+    except Exception as exc:
+        return False, str(exc)
+
+
 def detect_device(requested: str) -> str:
     if requested != "auto":
+        if requested == "cuda":
+            usable, reason = is_cuda_usable()
+            if not usable:
+                raise RuntimeError(
+                    "현재 설치된 PyTorch가 이 NVIDIA GPU의 CUDA 커널을 지원하지 않습니다. "
+                    "우측 상단 GPU 설정 버튼에서 '원클릭 자동 설치 (GPU 지원)'을 다시 실행해 "
+                    f"CUDA 12.8 PyTorch로 업그레이드해 주세요. ({reason})"
+                )
         return requested
     if torch.cuda.is_available():
-        return "cuda"
+        usable, _ = is_cuda_usable()
+        if usable:
+            return "cuda"
+        emit(
+            {
+                "type": "progress",
+                "percent": 3,
+                "stage": "device_fallback",
+                "message": "현재 PyTorch가 이 GPU(CUDA 커널)를 지원하지 않아 CPU 모드로 자동 전환합니다. (설정에서 CUDA 12.8 재설치 권장)",
+            }
+        )
+        return "cpu"
     if hasattr(torch.backends, "mps") and torch.backends.mps.is_available():
         return "mps"
     return "cpu"
@@ -183,15 +215,48 @@ def separate_audio(args: argparse.Namespace) -> None:
         sys.stderr = TqdmProgressCapture(orig_stderr)
         try:
             with torch.no_grad():
-                sources = apply_model(
-                    model,
-                    wav_norm,
-                    device=device,
-                    shifts=1,
-                    split=True,
-                    overlap=0.25,
-                    progress=True,
-                )
+                try:
+                    sources = apply_model(
+                        model,
+                        wav_norm,
+                        device=device,
+                        shifts=1,
+                        split=True,
+                        overlap=0.25,
+                        progress=True,
+                    )
+                except RuntimeError as cuda_err:
+                    err_lower = str(cuda_err).lower()
+                    if (
+                        device == "cuda"
+                        and args.device == "auto"
+                        and ("cuda" in err_lower or "no kernel image" in err_lower)
+                    ):
+                        emit(
+                            {
+                                "type": "progress",
+                                "percent": 15,
+                                "stage": "device_fallback",
+                                "message": "GPU CUDA 커널 호환성 오류 감지 → CPU 모드로 자동 전환하여 계속 진행합니다...",
+                            }
+                        )
+                        try:
+                            torch.cuda.empty_cache()
+                        except Exception:
+                            pass
+                        device = "cpu"
+                        model.to("cpu")
+                        sources = apply_model(
+                            model,
+                            wav_norm,
+                            device="cpu",
+                            shifts=1,
+                            split=True,
+                            overlap=0.25,
+                            progress=True,
+                        )
+                    else:
+                        raise
         finally:
             sys.stderr = orig_stderr
 

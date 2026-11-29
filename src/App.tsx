@@ -603,10 +603,22 @@ export default function App() {
           {envStatus?.ready ? (
             <button
               onClick={() => setSetupOpen(true)}
-              className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-500/10 border border-emerald-500/25 text-emerald-400 text-xs hover:bg-emerald-500/20 transition-colors"
-              title="AI 엔진 및 GPU 설정 관리"
+              className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs transition-colors border ${
+                envStatus.cudaIncompatible
+                  ? 'bg-amber-500/15 border-amber-500/35 text-amber-300 hover:bg-amber-500/25'
+                  : 'bg-emerald-500/10 border-emerald-500/25 text-emerald-400 hover:bg-emerald-500/20'
+              }`}
+              title={
+                envStatus.cudaIncompatible
+                  ? '현재 PyTorch가 이 GPU의 CUDA 커널을 지원하지 않습니다. 클릭하여 CUDA 12.8로 업그레이드하세요.'
+                  : 'AI 엔진 및 GPU 설정 관리'
+              }
             >
-              <Cpu className="w-3.5 h-3.5" />
+              {envStatus.cudaIncompatible ? (
+                <AlertCircle className="w-3.5 h-3.5" />
+              ) : (
+                <Cpu className="w-3.5 h-3.5" />
+              )}
               <span>{envStatus.gpuName || 'CPU'}</span>
             </button>
           ) : (
@@ -1009,6 +1021,14 @@ export default function App() {
                 </button>
               )}
             </div>
+
+            {envStatus?.cudaIncompatible && (
+              <div className="p-3 rounded-lg bg-amber-500/10 border border-amber-500/30 text-xs text-amber-200 leading-relaxed">
+                현재 설치된 PyTorch가 이 NVIDIA GPU(RTX 50 시리즈 등)의 CUDA 커널을 지원하지 않습니다.
+                아래 &quot;원클릭 자동 설치 (GPU 지원)&quot;을 눌러 CUDA 12.8 PyTorch로 업그레이드하면 GPU 가속을 사용할 수 있습니다.
+                (업그레이드 전에도 CPU 모드로 자동 전환되어 안전하게 동작합니다.)
+              </div>
+            )}
 
             {setupError && (
               <div className="p-3 rounded-lg bg-red-500/10 border border-red-500/30 text-xs text-red-300">
