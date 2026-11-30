@@ -1004,7 +1004,7 @@ export default function App() {
               <div>
                 <h2 className="text-base font-bold text-white">AI 음원 분리 엔진 설정</h2>
                 <p className="text-xs text-zinc-400 mt-1">
-                  오프라인 고품질 트랙 분리를 위해 Meta Demucs &amp; PyTorch 환경을 구성합니다.
+                  Python이 없으면 자동으로 내려받은 뒤 Demucs와 PyTorch를 설치합니다. 최초 설치에는 인터넷 연결이 필요합니다.
                 </p>
                 {envStatus?.venvDir && (
                   <p className="text-[11px] font-mono text-zinc-400 mt-1.5 bg-[#0c0d11] px-2.5 py-1 rounded border border-daw-border break-all">

@@ -35,4 +35,4 @@ npm run dist:mac   # macOS DMG & ZIP 빌드 (macOS 환경)
 ## 요구 사항
 
 - Node.js 20+
-- Python 3.10+ (최초 실행 시 앱 내 **원클릭 자동 설치**를 통해 `demucs`, `torch`, `soundfile`을 자동 구성합니다)
+- 최초 실행 시 **원클릭 자동 설치**를 누르면 기존 Python 3.10 이상을 사용합니다. Python이 없으면 앱 전용 Python 3.11을 내려받은 뒤 Demucs와 PyTorch를 설치합니다. 최초 설치에는 인터넷 연결이 필요합니다.

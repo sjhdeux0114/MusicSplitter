@@ -1,6 +1,7 @@
 import { app, BrowserWindow, dialog, ipcMain, Menu, shell } from 'electron';
 import { ChildProcess, execFile, spawn } from 'child_process';
 import fs from 'fs';
+import { installPython, probePython } from './pythonRuntime';
 import os from 'os';
 import path from 'path';
 import { promisify } from 'util';
@@ -97,30 +98,12 @@ async function testPythonHasDemucs(
 }
 
 async function findSystemPython(): Promise<string | null> {
-  const candidates =
-    process.platform === 'win32'
-      ? ['python', 'py -3', 'python3']
-      : ['python3', '/opt/homebrew/bin/python3', '/usr/local/bin/python3', 'python'];
-
-  for (const cmd of candidates) {
-    try {
-      const parts = cmd.split(' ');
-      const bin = parts[0];
-      const args = [...parts.slice(1), '--version'];
-      const { stdout, stderr } = await execFileAsync(bin, args, { timeout: 5000 });
-      const out = (stdout + stderr).trim();
-      if (out.startsWith('Python 3.')) {
-        // Resolve exact executable path
-        const { stdout: exeOut } = await execFileAsync(
-          bin,
-          [...parts.slice(1), '-c', 'import sys; print(sys.executable)'],
-          { timeout: 5000 }
-        );
-        return exeOut.trim();
-      }
-    } catch {
-      // ignore
-    }
+  const candidates = process.platform === 'win32'
+    ? [['py', '-3'], ['python'], ['python3']]
+    : [['python3'], ['/opt/homebrew/bin/python3'], ['/usr/local/bin/python3'], ['python']];
+  for (const [bin, ...args] of candidates) {
+    const executable = await probePython(bin, args);
+    if (executable) return executable;
   }
   return null;
 }
@@ -339,17 +322,10 @@ ipcMain.handle('setup-environment', async () => {
   };
 
   try {
-    const sysPy = await findSystemPython();
-    if (!sysPy) {
-      return {
-        ok: false,
-        error: 'Python 3.10+가 시스템에 설치되어 있지 않습니다. python.org에서 Python을 먼저 설치해 주세요.'
-      };
-    }
-
     const venvDir = getManagedVenvDir();
     const venvPy = getVenvPython(venvDir);
-    if (!fs.existsSync(venvPy)) {
+    if (!await probePython(venvPy)) {
+      const sysPy = await findSystemPython() ?? await installPython(app.getPath('userData'), sendLog);
       sendLog(`가상환경 생성 중: ${venvDir}`);
       await execFileAsync(sysPy, ['-m', 'venv', venvDir], { timeout: 60000 });
     }
@@ -359,6 +335,7 @@ ipcMain.handle('setup-environment', async () => {
         const proc = spawn(venvPy, ['-m', 'pip', ...pipArgs], {
           stdio: ['ignore', 'pipe', 'pipe']
         });
+        proc.once('error', reject);
         proc.stdout.on('data', (d) => sendLog(d.toString()));
         proc.stderr.on('data', (d) => sendLog(d.toString()));
         proc.on('close', (code) => {
